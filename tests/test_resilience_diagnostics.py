@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -74,6 +74,7 @@ async def test_poll_schedule_is_stable_distributed_and_daytime() -> None:
 async def test_failed_refresh_updates_diagnostic_status() -> None:
     """Failed refreshes remain observable through the status diagnostic."""
     coordinator = DukeEnergyCoordinator.__new__(DukeEnergyCoordinator)
+    coordinator.async_update_listeners = MagicMock()
     coordinator.status = "idle"
     coordinator._schedule_next_update = AsyncMock()
     coordinator._async_update_data_locked = AsyncMock(
@@ -101,6 +102,7 @@ def test_diagnostic_entities_are_disabled_by_default() -> None:
     assert DukeEnergyLastUpdatedSensor._attr_device_class is SensorDeviceClass.TIMESTAMP
     assert DukeEnergyNextUpdateSensor._attr_device_class is SensorDeviceClass.TIMESTAMP
     assert DukeEnergyStatusSensor._attr_device_class is SensorDeviceClass.ENUM
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(

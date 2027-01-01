@@ -7,10 +7,11 @@ import math
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from decimal import Decimal
+from http import HTTPStatus
 from typing import Any, Never, TypedDict, cast
 
 from aiodukeenergy import DukeEnergy, DukeEnergyAuthError, DukeEnergyBlockedError
-from aiohttp import ClientError
+from aiohttp import ClientError, ClientResponseError
 from homeassistant.components.recorder import (
     get_instance,  # pyright: ignore[reportPrivateImportUsage]
 )
@@ -662,6 +663,14 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[dict[str, DukeEnergyCostData]]
                 # Make sure we don't go back too far
                 if end_step < start:
                     break
+            except ClientResponseError as err:
+                # Duke can reject a date range before the first meter read.
+                if usage and err.status in {
+                    HTTPStatus.BAD_REQUEST,
+                    HTTPStatus.NOT_FOUND,
+                }:
+                    break
+                raise UpdateFailed(_API_FAILED_MESSAGE) from err
             except (TimeoutError, ClientError) as err:
                 # Never commit a partial window as a complete backfill.
                 raise UpdateFailed(_API_FAILED_MESSAGE) from err

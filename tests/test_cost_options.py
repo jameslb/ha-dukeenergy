@@ -67,6 +67,8 @@ def _coordinator(
 ) -> DukeEnergyCoordinator:
     """Build the coordinator surface needed by local option updates."""
     coordinator = object.__new__(DukeEnergyCoordinator)
+    coordinator._schedule_next_update = AsyncMock()
+    coordinator.async_update_listeners = MagicMock()
     coordinator._cost_update_lock = asyncio.Lock()
     coordinator.rate_provider = ManualRateProvider(old_options)
     coordinator.cost_ledger = _ledger()
@@ -171,7 +173,7 @@ async def test_periodic_refresh_and_options_update_are_serialized() -> None:
 
     coordinator._async_update_data_locked = MethodType(_locked_refresh, coordinator)
     refresh_task = asyncio.create_task(coordinator._async_update_data())
-    await refresh_entered.wait()
+    await asyncio.wait_for(refresh_entered.wait(), timeout=5)
     options_task = asyncio.create_task(
         coordinator.async_apply_cost_options(_options("0.20"))
     )
