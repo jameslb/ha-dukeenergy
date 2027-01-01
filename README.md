@@ -23,7 +23,9 @@ See the [fork review](docs/fork-review-2026-10-30.md) for adopted fixes and prop
 
 ## Updates and diagnostics
 
-Duke publishes historical usage on a delayed schedule. The integration polls around three daytime windows (9 AM, 2 PM, and 7 PM) with a stable per-installation offset of up to two hours. This spreads API traffic across installations while checking when new data is most likely to be available.
+Duke publishes historical usage on a delayed schedule. The integration polls around 9 AM and 2 PM with a stable per-installation offset of up to two hours. It polls again at 10 PM in the Home Assistant time zone.
+
+Version 0.5.0 adapts the [login outage handling](https://github.com/crash0verride11/aiodukeenergy/commit/d7a7d0b), [OAuth refresh handling](https://github.com/crash0verride11/ha-dukeenergy/pull/15) and [evening poll](https://github.com/crash0verride11/ha-dukeenergy/pull/16) for this fork. Temporary service failures during a history request stop the import so a later poll can retry the missing interval. Update in place and keep your existing entry, statistic IDs, cost ledger and rates. No migration is needed.
 
 Each meter device also provides disabled-by-default diagnostic entities for:
 

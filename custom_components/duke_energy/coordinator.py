@@ -7,10 +7,11 @@ import math
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from decimal import Decimal
-from typing import Any, TypedDict, cast
+from http import HTTPStatus
+from typing import Any, Never, TypedDict, cast
 
 from aiodukeenergy import DukeEnergy, DukeEnergyAuthError, DukeEnergyBlockedError
-from aiohttp import ClientError
+from aiohttp import ClientError, ClientResponseError
 from homeassistant.components.recorder import (
     get_instance,  # pyright: ignore[reportPrivateImportUsage]
 )
@@ -43,10 +44,22 @@ from .cost import (
 
 _LOGGER = logging.getLogger(__name__)
 
-_UPDATE_HOURS = (9, 14, 19)
+_UPDATE_HOURS = (9, 14, 22)
 _UPDATE_JITTER_MINUTES = 120
 _BLOCKED_MESSAGE = "Duke Energy temporarily blocked the API request; will retry"
 _API_FAILED_MESSAGE = "Duke Energy API request failed; will retry"
+
+
+def _raise_auth_failure(err: DukeEnergyAuthError) -> Never:
+    """Distinguish an outage from invalid credentials in the pinned client."""
+    detail = str(err).removeprefix("Duke Energy token exchange failed: ")
+    status, _, body = detail.partition(" - ")
+    if detail != str(err) and (
+        status in {"408", "429", "502", "503", "504"}
+        or (status == "500" and "login is disabled" in body.casefold())
+    ):
+        raise UpdateFailed(_API_FAILED_MESSAGE) from None
+    raise ConfigEntryAuthFailed from err
 
 
 class DukeEnergyCostData(TypedDict):
@@ -133,7 +146,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[dict[str, DukeEnergyCostData]]
                     candidate_date,
                     time(hour=hour),
                     tzinfo=timezone,
-                ) + timedelta(minutes=jitter)
+                ) + timedelta(minutes=0 if hour == _UPDATE_HOURS[-1] else jitter)
                 if candidate > now + timedelta(minutes=1):
                     self.next_update = candidate
                     self.update_interval = candidate - now
@@ -148,7 +161,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[dict[str, DukeEnergyCostData]]
         try:
             meters: dict[str, dict[str, Any]] = await self.api.get_meters()
         except DukeEnergyAuthError as err:
-            raise ConfigEntryAuthFailed from err
+            _raise_auth_failure(err)
         except DukeEnergyBlockedError as err:
             raise UpdateFailed(_BLOCKED_MESSAGE) from err
         except (TimeoutError, ClientError) as err:
@@ -557,7 +570,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[dict[str, DukeEnergyCostData]]
                     end_step,
                 )
             except DukeEnergyAuthError as err:
-                raise ConfigEntryAuthFailed from err
+                _raise_auth_failure(err)
             except DukeEnergyBlockedError as err:
                 raise UpdateFailed(_BLOCKED_MESSAGE) from err
             except (TimeoutError, ClientError):
@@ -634,7 +647,7 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[dict[str, DukeEnergyCostData]]
                         end_step,
                     )
                 except DukeEnergyAuthError as err:
-                    raise ConfigEntryAuthFailed from err
+                    _raise_auth_failure(err)
                 except DukeEnergyBlockedError as err:
                     raise UpdateFailed(_BLOCKED_MESSAGE) from err
 
@@ -650,9 +663,17 @@ class DukeEnergyCoordinator(DataUpdateCoordinator[dict[str, DukeEnergyCostData]]
                 # Make sure we don't go back too far
                 if end_step < start:
                     break
-            except (TimeoutError, ClientError):
-                # ClientError is raised when there is no more data for the range
-                break
+            except ClientResponseError as err:
+                # Duke can reject a date range before the first meter read.
+                if usage and err.status in {
+                    HTTPStatus.BAD_REQUEST,
+                    HTTPStatus.NOT_FOUND,
+                }:
+                    break
+                raise UpdateFailed(_API_FAILED_MESSAGE) from err
+            except (TimeoutError, ClientError) as err:
+                # Never commit a partial window as a complete backfill.
+                raise UpdateFailed(_API_FAILED_MESSAGE) from err
 
         _LOGGER.debug("Got %s meter usage reads", len(usage))
         return usage

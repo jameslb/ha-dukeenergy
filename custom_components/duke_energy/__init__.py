@@ -47,6 +47,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: DukeEnergyConfigEntry) -
 
     try:
         await session.async_ensure_token_valid()
+    except (ConfigEntryAuthFailed, ConfigEntryNotReady):
+        # Newer HA versions already distinguish rejection from outages.
+        raise
     except (TimeoutError, ClientConnectionError) as err:
         message = "Duke Energy authentication service unavailable"
         raise ConfigEntryNotReady(message) from err
