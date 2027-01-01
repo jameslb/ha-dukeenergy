@@ -1,5 +1,6 @@
 """Tests for retry classification, diagnostics, and poll scheduling."""
 
+import asyncio
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -8,9 +9,10 @@ from zoneinfo import ZoneInfo
 import pytest
 from aiodukeenergy import DukeEnergyAuthError, DukeEnergyBlockedError
 from homeassistant.components.sensor import SensorDeviceClass
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
+from custom_components.duke_energy.api import DukeEnergyAuth
 from custom_components.duke_energy.coordinator import DukeEnergyCoordinator
 from custom_components.duke_energy.sensor import (
     DukeEnergyLastChangedSensor,
@@ -75,6 +77,7 @@ async def test_failed_refresh_updates_diagnostic_status() -> None:
     """Failed refreshes remain observable through the status diagnostic."""
     coordinator = DukeEnergyCoordinator.__new__(DukeEnergyCoordinator)
     coordinator.async_update_listeners = MagicMock()
+    coordinator._cost_update_lock = asyncio.Lock()
     coordinator.status = "idle"
     coordinator._schedule_next_update = AsyncMock()
     coordinator._async_update_data_locked = AsyncMock(
@@ -89,19 +92,39 @@ async def test_failed_refresh_updates_diagnostic_status() -> None:
 
 def test_diagnostic_entities_are_disabled_by_default() -> None:
     """Diagnostics are available without cluttering existing installations."""
-    diagnostic_classes = (
+    coordinator = MagicMock()
+    coordinator.meters = {"sample": {"serviceType": "ELECTRIC"}}
+    for sensor in (
         DukeEnergyLastUpdatedSensor,
         DukeEnergyLastChangedSensor,
         DukeEnergyNextUpdateSensor,
         DukeEnergyStatusSensor,
+    ):
+        entity = sensor(coordinator, "sample")
+        assert entity.entity_registry_enabled_default is False
+        if sensor is DukeEnergyStatusSensor:
+            assert entity.device_class is SensorDeviceClass.ENUM
+        else:
+            assert entity.device_class is SensorDeviceClass.TIMESTAMP
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (ConfigEntryAuthFailed(), DukeEnergyAuthError),
+        (ConfigEntryNotReady(), UpdateFailed),
+        (ValueError(), DukeEnergyAuthError),
+    ],
+)
+async def test_refresh_failure(failure: Exception, expected: type[Exception]) -> None:
+    """Do not let an OAuth failure look like the end of meter history."""
+    auth = DukeEnergyAuth.__new__(DukeEnergyAuth)
+    auth._oauth_session = SimpleNamespace(
+        async_ensure_token_valid=AsyncMock(side_effect=failure)
     )
-    assert all(
-        entity._attr_entity_registry_enabled_default is False
-        for entity in diagnostic_classes
-    )
-    assert DukeEnergyLastUpdatedSensor._attr_device_class is SensorDeviceClass.TIMESTAMP
-    assert DukeEnergyNextUpdateSensor._attr_device_class is SensorDeviceClass.TIMESTAMP
-    assert DukeEnergyStatusSensor._attr_device_class is SensorDeviceClass.ENUM
+    with pytest.raises(expected):
+        await auth.async_get_id_token()
 
 
 @pytest.mark.asyncio

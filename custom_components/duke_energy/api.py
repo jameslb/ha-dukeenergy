@@ -37,8 +37,10 @@ class DukeEnergyAuth(AbstractDukeEnergyAuth):
         """Return a valid ID token."""
         try:
             await self._oauth_session.async_ensure_token_valid()
-        except ConfigEntryAuthFailed:
-            raise
+        except ConfigEntryAuthFailed as err:
+            # A rejected refresh may also be a ClientResponseError.
+            msg = "Duke Energy token refresh rejected"
+            raise DukeEnergyAuthError(msg) from err
         except ConfigEntryNotReady as err:
             msg = "Duke Energy token refresh unavailable, will retry"
             raise UpdateFailed(msg) from err
