@@ -11,5 +11,5 @@
   "requirements": [
     "aiodukeenergy @ git+https://github.com/jameslb/aiodukeenergy.git@8671c7c53896293cd707b4bf30c875dfc28da632"
   ],
-  "version": "0.4.1"
+  "version": "0.5.0"
 }

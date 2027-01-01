@@ -20,7 +20,7 @@ from custom_components.duke_energy.sensor import (
 )
 
 EARLIEST_UPDATE_HOUR = 7
-LATEST_UPDATE_HOUR = 21
+LATEST_UPDATE_HOUR = 22
 
 
 @pytest.mark.asyncio
@@ -101,3 +101,60 @@ def test_diagnostic_entities_are_disabled_by_default() -> None:
     assert DukeEnergyLastUpdatedSensor._attr_device_class is SensorDeviceClass.TIMESTAMP
     assert DukeEnergyNextUpdateSensor._attr_device_class is SensorDeviceClass.TIMESTAMP
     assert DukeEnergyStatusSensor._attr_device_class is SensorDeviceClass.ENUM
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        ("500 - Login is disabled at this time", UpdateFailed),
+        ("500 - invalid id_token", ConfigEntryAuthFailed),
+        ("401 - rejected", ConfigEntryAuthFailed),
+        ("408 - timeout", UpdateFailed),
+        ("429 - busy", UpdateFailed),
+        ("502 - unavailable", UpdateFailed),
+        ("503 - unavailable", UpdateFailed),
+        ("504 - unavailable", UpdateFailed),
+    ],
+)
+async def test_duke_exchange(response: str, expected: type[Exception]) -> None:
+    """Only temporary exchange failures are retryable."""
+    coordinator = DukeEnergyCoordinator.__new__(DukeEnergyCoordinator)
+    error = DukeEnergyAuthError(f"Duke Energy token exchange failed: {response}")
+    coordinator.api = SimpleNamespace(get_meters=AsyncMock(side_effect=error))
+    with pytest.raises(expected):
+        await coordinator._async_update_data_locked()
+
+
+@pytest.mark.asyncio
+async def test_fixed_last_poll() -> None:
+    """The evening poll stays at 22:00 local service time."""
+    zone = ZoneInfo("America/New_York")
+    now = datetime(2026, 9, 25, 20, 0, tzinfo=zone)
+    coordinator = DukeEnergyCoordinator.__new__(DukeEnergyCoordinator)
+    coordinator.config_entry = SimpleNamespace(entry_id="test-entry")
+    coordinator._async_get_service_timezone = AsyncMock(return_value=zone)
+    with patch(
+        "custom_components.duke_energy.coordinator.dt_util.now", return_value=now
+    ):
+        await coordinator._schedule_next_update()
+    assert coordinator.next_update == now.replace(hour=22)
+
+
+@pytest.mark.asyncio
+async def test_interrupted_backfill() -> None:
+    """A second failed window must not return only the first window."""
+    zone = ZoneInfo("America/New_York")
+    coordinator = DukeEnergyCoordinator.__new__(DukeEnergyCoordinator)
+    coordinator._async_get_service_timezone = AsyncMock(return_value=zone)
+    coordinator.api = SimpleNamespace(
+        get_energy_usage=AsyncMock(
+            side_effect=[{"data": {}, "missing": []}, TimeoutError()]
+        )
+    )
+    meter = {
+        "serialNum": "example",
+        "serviceType": "ELECTRIC",
+        "agreementActiveDate": "2020-01-01T00:00:00",
+    }
+    with pytest.raises(UpdateFailed, match="will retry"):
+        await coordinator._async_get_energy_usage(meter)

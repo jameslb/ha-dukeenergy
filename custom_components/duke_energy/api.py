@@ -5,7 +5,10 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from aiodukeenergy import AbstractDukeEnergyAuth
+from aiodukeenergy import AbstractDukeEnergyAuth, DukeEnergyAuthError
+from aiohttp import ClientResponseError
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers.update_coordinator import UpdateFailed
 
 if TYPE_CHECKING:
     import aiohttp
@@ -32,5 +35,20 @@ class DukeEnergyAuth(AbstractDukeEnergyAuth):
 
     async def async_get_id_token(self) -> str:
         """Return a valid ID token."""
-        await self._oauth_session.async_ensure_token_valid()
+        try:
+            await self._oauth_session.async_ensure_token_valid()
+        except ConfigEntryAuthFailed:
+            raise
+        except ConfigEntryNotReady as err:
+            msg = "Duke Energy token refresh unavailable, will retry"
+            raise UpdateFailed(msg) from err
+        except ClientResponseError as err:
+            if err.status in {400, 401}:
+                msg = "Duke Energy token refresh rejected"
+                raise DukeEnergyAuthError(msg) from err
+            msg = "Duke Energy token refresh unavailable, will retry"
+            raise UpdateFailed(msg) from err
+        except (KeyError, ValueError) as err:
+            msg = "Duke Energy returned an invalid identity token"
+            raise DukeEnergyAuthError(msg) from err
         return self._oauth_session.token["id_token"]
